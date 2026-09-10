@@ -1,9 +1,9 @@
 {
   "name": "tiffviewer",
-  "publisher": "colin",
+  "publisher": "ColinChen",
   "displayName": "TiffViewer",
   "description": "TIFF stack viewer with synchronized comparison and scientific image normalization",
-  "version": "0.0.3",
+  "version": "0.0.5",
   "engines": {
     "vscode": "^1.99.0"
   },
@@ -63,10 +63,11 @@
     ]
   },
   "scripts": {
-    "build": "esbuild media/viewer.js --bundle --format=iife --outfile=media/viewer.bundle.js --minify",
+    "build": "esbuild media/viewer.js media/tiff-worker.js --bundle --format=iife --outdir=media --entry-names=[name].bundle --minify",
     "vscode:prepublish": "npm run build",
     "lint": "eslint . --max-warnings=0",
     "test:unit": "node --test test/unit/*.test.js",
+    "pretest:unit": "npm run build",
     "pretest": "npm run lint",
     "test": "vscode-test"
   },

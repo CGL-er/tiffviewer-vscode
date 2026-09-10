@@ -4,9 +4,9 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 let data;
 before(async () => { data = await import('../../media/tiff-data.mjs'); });
-async function load(name) {
+async function load(name, options) {
     const bytes = await fs.readFile(path.join(__dirname, '..', 'fixtures', `${name}.tif`));
-    return data.openTiff(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+    return data.openTiff(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), options);
 }
 
 for (const [type, expected] of Object.entries({
@@ -123,4 +123,126 @@ test('all-invalid samples and extreme float ranges remain deterministic', () => 
     const frame = { width: 3, height: 1, channels: [new Float64Array([-1e308, 0, 1e308])], gray: true, bits: 64, format: 3 };
     assert.deepEqual(Array.from(data.renderPixels(frame, { min: -1e308, max: 1e308 })), [0, 0, 0, 255, 128, 128, 128, 255, 255, 255, 255, 255]);
     assert.equal(data.mergeRanges([null, { min: Infinity, max: -Infinity }]), null);
+});
+
+test('first layer is available before full-stack scanning and concurrent reads share decoded data', async () => {
+    let requests;
+    let reads = 0;
+    const progress = [];
+    const stack = await load('stack', {
+        onReady(preview) {
+            assert.equal(preview.complete, false);
+            assert.equal(preview.frames.length, 3);
+            assert.deepEqual(preview.range, { min: 0, max: 100 });
+            assert.equal(preview.frames[1].range, null);
+            const image = preview.frames[1].image;
+            const read = image.readRasters.bind(image);
+            image.readRasters = options => { reads++; return read(options); };
+            requests = [preview.getFrame(1), preview.getFrame(1)];
+        },
+        onProgress(current) { progress.push(current); }
+    });
+    const [first, second] = await Promise.all(requests);
+    assert.equal(first, second);
+    assert.equal(reads, 1);
+    assert.equal(stack.complete, true);
+    assert.deepEqual(stack.range, { min: 0, max: 300 });
+    assert.deepEqual(progress, [1, 2, 3]);
+});
+
+test('cancelling after preview stops further range scanning', async () => {
+    const abort = new AbortController();
+    const progress = [];
+    await assert.rejects(load('stack', {
+        signal: abort.signal,
+        onProgress(current) { progress.push(current); abort.abort(); }
+    }), { name: 'AbortError' });
+    assert.deepEqual(progress, [1]);
+});
+
+test('hidden scanning resumes without reopening the stack', async () => {
+    const { createWorkScheduler, yieldToEventLoop } = await import('../../media/work-scheduler.mjs');
+    const scheduler = createWorkScheduler();
+    let preview;
+    let resolveReady;
+    const ready = new Promise(resolve => { resolveReady = resolve; });
+    const loading = load('stack', {
+        checkpoint: scheduler.checkpoint,
+        onReady(stack) { preview = stack; scheduler.setPaused(true); resolveReady(); }
+    });
+    await ready;
+    await yieldToEventLoop();
+    assert.equal(preview.complete, false);
+    assert.equal(preview.frames[1].range, null);
+    scheduler.setPaused(false);
+    const stack = await loading;
+    assert.equal(stack, preview);
+    assert.deepEqual(stack.range, { min: 0, max: 300 });
+});
+
+test('cancelling a paused job does not leave a waiting task or abort listener', async () => {
+    const { createWorkScheduler } = await import('../../media/work-scheduler.mjs');
+    const { getEventListeners } = require('node:events');
+    const scheduler = createWorkScheduler();
+    scheduler.setPaused(true);
+    const abort = new AbortController();
+    const waiting = scheduler.checkpoint(abort.signal);
+    abort.abort();
+    await assert.rejects(waiting, { name: 'AbortError' });
+    assert.equal(getEventListeners(abort.signal, 'abort').length, 0);
+    scheduler.setPaused(false);
+    await scheduler.checkpoint();
+});
+
+test('batched rendering matches synchronous pixels across batch boundaries', async () => {
+    const count = 513 * 257;
+    const values = [-Infinity, -4, 0, 0.5, 42, NaN, Infinity, 1000];
+    const channel = Float32Array.from({ length: count }, (_, i) => values[i % values.length]);
+    const alpha = Float32Array.from({ length: count }, (_, i) => i % 3 / 2);
+    for (const gray of [true, false]) {
+        const frame = {
+            width: 513, height: 257, bits: 32, format: 3, gray,
+            photometric: gray ? 0 : 2, noData: 42, alpha, associatedAlpha: true,
+            channels: gray ? [channel] : [channel, channel.slice().reverse(), channel]
+        };
+        const range = { min: -4, max: 2000 };
+        assert.deepEqual(await data.renderPixelsAsync(frame, range, -0.5), data.renderPixels(frame, range, -0.5));
+    }
+});
+
+test('pixel conversion can be cancelled partway through a large layer', async () => {
+    const abort = new AbortController();
+    const frame = { width: 512, height: 512, bits: 16, format: 1, gray: true, channels: [new Uint16Array(512 * 512)] };
+    let checkpoints = 0;
+    await assert.rejects(data.renderPixelsAsync(frame, { min: 0, max: 65535 }, 0, {
+        signal: abort.signal,
+        async checkpoint(signal) {
+            if (++checkpoints === 3) abort.abort();
+            signal.throwIfAborted();
+        }
+    }), { name: 'AbortError' });
+    assert.equal(checkpoints, 3);
+});
+
+test('range statistics can be cancelled within a layer before progress advances', async () => {
+    const abort = new AbortController();
+    const progress = [];
+    let scanning = false;
+    let checkpoints = 0;
+    await assert.rejects(load('stack', {
+        signal: abort.signal,
+        onReady(stack) {
+            stack.frames[1].image.readRasters = async () => {
+                scanning = true;
+                return [new Uint16Array(512 * 512)];
+            };
+        },
+        onProgress(current) { progress.push(current); },
+        async checkpoint(signal) {
+            if (scanning && ++checkpoints === 2) abort.abort();
+            signal.throwIfAborted();
+        }
+    }), { name: 'AbortError' });
+    assert.equal(checkpoints, 2);
+    assert.deepEqual(progress, [1]);
 });

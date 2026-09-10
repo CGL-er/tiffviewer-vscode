@@ -1,5 +1,18 @@
 # Change Log
 
+## [0.0.5]
+
+- Respond more promptly to layer and brightness changes in high-resolution images.
+- Interrupt outdated pixel conversion when a newer display request arrives.
+- Release failed samples and cancel replaced loading jobs.
+
+## [0.0.4]
+
+- Show the first layer before the entire stack finishes loading.
+- Improve loading speed and keep controls responsive while reading large stacks.
+- Pause loading in hidden viewers and resume from the same progress when returning.
+- Keep fast layer changes responsive and cancel loading when a comparison sample is removed.
+
 ## [0.0.3]
 
 - Open TIFF/TIF files with the default custom editor, including uppercase extensions.

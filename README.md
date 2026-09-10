@@ -2,6 +2,8 @@
 
 A VS Code viewer for TIFF images and image stacks, with synchronized multi-sample comparison.
 
+![TIFF Viewer comparing 8-bit, 32-bit float and 16-bit samples with synchronized layer and brightness controls](demo.png)
+
 ## Installation
 
 In VS Code, run **Extensions: Install from VSIX...**, select the downloaded `.vsix` file, and reload the window after installation.
@@ -27,6 +29,8 @@ The **Range** menu applies to grayscale samples:
 | Shared / all samples | All grayscale samples use one combined minimum and maximum. Equal raw values map to equal grayscale for samples with the same photometric polarity. Use this to compare intensities in compatible units. |
 | Data type | The full integer type range; floating-point values use 0 to 1. |
 
+The first layer appears while the rest of the stack loads. A range marked `provisional` may update when loading finishes; the completed full-stack range stays fixed when changing layers.
+
 Invalid and NoData pixels are displayed transparently and do not affect the grayscale range. RGB images retain their color balance. Adding or removing a sample updates the shared range without resetting the current layer or brightness.
 
 ## Formats And Limits
@@ -38,4 +42,4 @@ Invalid and NoData pixels are displayed transparently and do not affect the gray
 - Layers can have different dimensions. Reduced-resolution previews and transparency masks are not counted as layers.
 - 64-bit integers, arbitrary multispectral channels and some uncommon encodings are not supported. ImageJ files containing multiple planes inside a single TIFF directory are not expanded into separate layers. Unsupported formats display an error.
 - Large files and many simultaneous samples can take longer to load and require more memory.
-- Switching tabs preserves the comparison. Closing and reopening the viewer starts a new comparison.
+- Switching tabs preserves the comparison. Hidden viewers pause loading and resume from the same progress when shown again. Closing and reopening the viewer starts a new comparison.

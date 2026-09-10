@@ -3,6 +3,9 @@ node_modules/
 .vscode-test/
 *.vsix
 output/
+test/
 .playwright-cli/
 media/viewer.bundle.js
 media/viewer.bundle.js.LEGAL.txt
+media/tiff-worker.bundle.js
+media/tiff-worker.bundle.js.LEGAL.txt

@@ -1,5 +1,5 @@
 import { createIcons, ChevronLeft, ChevronRight, Minus, Plus, RotateCcw, ZoomOut, ZoomIn, Maximize, Scan, X } from 'lucide';
-import { openTiff, mergeRanges, displayRange, renderPixels, layerIndex } from './tiff-data.mjs';
+import { mergeRanges } from './ranges.mjs';
 
 const vscode = acquireVsCodeApi();
 const saved = vscode.getState() || {};
@@ -15,6 +15,42 @@ let fit = saved.fit !== false;
 let mode = ['stack', 'shared', 'raw'].includes(saved.mode) ? saved.mode : 'stack';
 let renderVersion = 0;
 let frameRequest;
+let workerPromise;
+let worker;
+let workerError;
+let sampleSequence = 0;
+let hostVisible = true;
+
+async function getWorker() {
+    if (workerError) throw workerError;
+    workerPromise ??= (async () => {
+        const response = await fetch(document.querySelector('meta[name="tiff-worker"]').content);
+        if (!response.ok) throw new Error(`Could not load TIFF worker (${response.status}).`);
+        const url = URL.createObjectURL(new Blob([await response.text()], { type: 'text/javascript' }));
+        try {
+            worker = new Worker(url);
+        } finally {
+            URL.revokeObjectURL(url);
+        }
+        worker.addEventListener('message', receiveWorkerMessage);
+        const fail = event => {
+            workerError = new Error(event.message || 'TIFF worker stopped unexpectedly. Reopen the viewer to retry.');
+            worker.terminate();
+            for (const sample of samples.values()) {
+                sample.data = null;
+                sample.loading = false;
+                sample.failed = true;
+                showError(sample, workerError);
+            }
+            updateControls();
+        };
+        worker.addEventListener('error', fail);
+        worker.addEventListener('messageerror', fail);
+        worker.postMessage({ type: 'visibility', visible: hostVisible && !document.hidden });
+        return worker;
+    })();
+    return workerPromise;
+}
 
 function persist() {
     vscode.setState({ layer, exposure, zoom, fit, mode });
@@ -22,7 +58,7 @@ function persist() {
 
 function updateControls() {
     const loaded = Array.from(samples.values()).filter(sample => sample.data);
-    const max = Math.max(1, ...loaded.map(sample => sample.data.frames.length));
+    const max = Math.max(1, ...loaded.map(sample => sample.data.count));
     if (samples.size && !Array.from(samples.values()).some(sample => sample.loading)) layer = Math.min(layer, max);
     element('layerSlider').max = max;
     element('layerSlider').value = Math.min(layer, max);
@@ -38,7 +74,8 @@ function updateControls() {
     element('normalization').value = mode;
     const loading = Array.from(samples.values()).filter(sample => sample.loading).length;
     const failed = Array.from(samples.values()).filter(sample => sample.failed).length;
-    element('status').textContent = `${samples.size} sample${samples.size === 1 ? '' : 's'} | ${loaded.length} ready${loading ? ` | ${loading} loading` : ''}${failed ? ` | ${failed} failed` : ''}`;
+    const ready = loaded.filter(sample => !sample.loading).length;
+    element('status').textContent = `${samples.size} sample${samples.size === 1 ? '' : 's'} | ${ready} ready${loading ? ` | ${loading} loading` : ''}${failed ? ` | ${failed} failed` : ''}`;
 }
 
 function scheduleRender() {
@@ -64,35 +101,77 @@ const orientationTransforms = {
 async function renderAll(version) {
     updateControls();
     persist();
-    const sharedRange = mergeRanges(Array.from(samples.values(), sample => sample.data?.range));
-    await Promise.all(Array.from(samples.values(), async sample => {
-        if (!sample.data) return;
-        const index = layerIndex(layer, sample.data.frames.length);
+    const loaded = Array.from(samples.values()).filter(sample => sample.data);
+    if (!loaded.length) return;
+    try {
+        const decoder = await getWorker();
+        if (version !== renderVersion) return;
+        decoder.postMessage({
+            type: 'render', version, layer, exposure, mode,
+            sharedRange: mergeRanges(loaded.map(sample => sample.data.range)),
+            samples: loaded.map(sample => ({ key: sample.key, range: sample.data.range }))
+        });
+    } catch (error) {
+        for (const sample of loaded) showError(sample, error);
+    }
+}
+
+function updateFooter(sample) {
+    const text = [];
+    if (sample.displayRange) text.push(`Range ${number(sample.displayRange.min)} to ${number(sample.displayRange.max)}`);
+    if (sample.loading && sample.progress) text.push(`Reading layers ${sample.progress.current} / ${sample.progress.total}`);
+    if (sample.loading || mode === 'shared' && Array.from(samples.values()).some(item => item.loading)) text.push('provisional');
+    sample.footer.textContent = text.join(' | ');
+}
+
+function receiveWorkerMessage(event) {
+    const result = event.data;
+    const sample = Array.from(samples.values()).find(item => item.key === result.key);
+    if (!sample) return;
+    if (result.type === 'ready' || result.type === 'loaded') {
+        sample.data = { count: result.count, range: result.range };
+        if (result.type === 'loaded') sample.loading = false;
+        updateControls();
+        scheduleRender();
+    } else if (result.type === 'progress') {
+        sample.progress = result;
+        sample.message.textContent = `Reading layers ${result.current} / ${result.total}`;
+        updateFooter(sample);
+    } else if (result.type === 'loadError') {
+        sample.data = null;
+        sample.loading = false;
+        sample.failed = true;
+        showError(sample, new Error(result.error));
+        updateControls();
+        scheduleRender();
+    } else if (result.type === 'renderError' && result.version === renderVersion) {
+        showError(sample, new Error(result.error));
+    } else if (result.type === 'rendered' && result.version === renderVersion) {
         try {
-            const frame = await sample.data.getFrame(index);
-            if (version !== renderVersion || !samples.has(sample.id)) return;
-            const range = displayRange(frame, sample.data.range, sharedRange, mode);
-            const pixels = renderPixels(frame, range, exposure);
-            const raw = document.createElement('canvas');
-            raw.width = frame.width;
-            raw.height = frame.height;
-            raw.getContext('2d').putImageData(new ImageData(pixels, frame.width, frame.height), 0, 0);
-            sample.canvas.width = frame.orientation >= 5 ? frame.height : frame.width;
-            sample.canvas.height = frame.orientation >= 5 ? frame.width : frame.height;
+            const { width, height, orientation } = result;
+            sample.canvas.width = orientation >= 5 ? height : width;
+            sample.canvas.height = orientation >= 5 ? width : height;
             const ctx = sample.canvas.getContext('2d');
-            ctx.setTransform(...orientationTransforms[frame.orientation](frame.width, frame.height));
-            ctx.drawImage(raw, 0, 0);
+            const image = new ImageData(result.pixels, width, height);
+            if (orientation === 1) ctx.putImageData(image, 0, 0);
+            else {
+                sample.rawCanvas ??= document.createElement('canvas');
+                sample.rawCanvas.width = width;
+                sample.rawCanvas.height = height;
+                sample.rawCanvas.getContext('2d').putImageData(image, 0, 0);
+                ctx.setTransform(...orientationTransforms[orientation](width, height));
+                ctx.drawImage(sample.rawCanvas, 0, 0);
+            }
             sample.canvas.hidden = false;
             sample.message.hidden = true;
-            sample.meta.textContent = `${frame.width} x ${frame.height} | ${frame.label} | Layer ${index + 1} / ${sample.data.frames.length}${layer > sample.data.frames.length ? ' (last)' : ''}`;
-            sample.footer.textContent = `Range ${number(range.min)} to ${number(range.max)}`;
-            if (mode === 'shared' && Array.from(samples.values()).some(item => item.loading)) sample.footer.textContent += ' | provisional';
+            sample.meta.textContent = `${width} x ${height} | ${result.label} | Layer ${result.index + 1} / ${sample.data.count}${layer > sample.data.count ? ' (last)' : ''}`;
+            sample.displayRange = result.range;
+            updateFooter(sample);
+            applyZoom();
         } catch (error) {
-            if (version !== renderVersion || !samples.has(sample.id)) return;
             showError(sample, error);
         }
-    }));
-    if (version === renderVersion) applyZoom();
+    }
 }
 
 function showError(sample, error) {
@@ -149,7 +228,7 @@ function createSample(source, primary) {
     remove.addEventListener('click', () => vscode.postMessage({ type: 'removeSource', id: source.id }));
     viewer.append(root);
     const sample = {
-        ...source, root, loading: true, abort: new AbortController(),
+        ...source, key: String(++sampleSequence), root, loading: true, abort: new AbortController(),
         canvas: root.querySelector('canvas'), viewport: root.querySelector('.viewport'),
         meta: root.querySelector('.sample-meta'), footer: root.querySelector('.sample-footer'),
         message: root.querySelector('.sample-loading')
@@ -160,30 +239,38 @@ function createSample(source, primary) {
 
 async function loadSample(sample) {
     try {
-        const response = await fetch(sample.url, { signal: sample.abort.signal });
+        // VS Code's resource service resolves requests from the webview, not from blob workers.
+        const [decoder, response] = await Promise.all([
+            getWorker(), fetch(sample.url, { signal: sample.abort.signal })
+        ]);
         if (!response.ok) throw new Error(`File read failed (${response.status}).`);
-        sample.data = await openTiff(await response.arrayBuffer(), {
-            signal: sample.abort.signal,
-            onProgress: (current, total) => { sample.message.textContent = `Reading layers ${current} / ${total}`; }
-        });
+        const buffer = await response.arrayBuffer();
+        if (samples.get(sample.id) !== sample) return;
+        decoder.postMessage({ type: 'open', key: sample.key, buffer }, [buffer]);
     } catch (error) {
-        if (sample.abort.signal.aborted) return;
+        if (samples.get(sample.id) !== sample) return;
+        sample.abort.abort();
+        sample.loading = false;
         sample.failed = true;
         showError(sample, error);
+        scheduleRender();
     }
-    if (!samples.has(sample.id)) return;
-    sample.loading = false;
-    scheduleRender();
 }
 
 const resizeObserver = new ResizeObserver(() => { if (fit) applyZoom(); });
 window.addEventListener('message', event => {
+    if (event.data?.type === 'visibility') {
+        hostVisible = event.data.visible;
+        updateVisibility();
+        return;
+    }
     if (event.data?.type !== 'sources' || !Array.isArray(event.data.sources)) return;
     const sources = event.data.sources;
     const ids = new Set(sources.map(source => source.id));
     for (const [id, sample] of samples) {
         if (!ids.has(id)) {
             sample.abort.abort();
+            worker?.postMessage({ type: 'remove', key: sample.key });
             resizeObserver.unobserve(sample.viewport);
             sample.root.remove();
             samples.delete(id);
@@ -199,6 +286,13 @@ window.addEventListener('message', event => {
     createIcons({ icons });
     scheduleRender();
 });
+
+function updateVisibility() {
+    const visible = hostVisible && !document.hidden;
+    worker?.postMessage({ type: 'visibility', visible });
+    if (visible) scheduleRender();
+}
+document.addEventListener('visibilitychange', updateVisibility);
 
 function setLayer(value) {
     if (!Number.isFinite(value)) return;

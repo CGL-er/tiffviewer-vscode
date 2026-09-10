@@ -14,3 +14,6 @@ output/**
 media/viewer.js
 media/tiff-data.mjs
 media/UTIF.js
+media/tiff-worker.js
+media/work-scheduler.mjs
+media/ranges.mjs

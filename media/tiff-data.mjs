@@ -1,21 +1,13 @@
 import { fromArrayBuffer, getDecoder } from 'geotiff';
 import UTIF from './UTIF.js';
+import { createWorkScheduler, yieldToEventLoop } from './work-scheduler.mjs';
+import { mergeRanges } from './ranges.mjs';
+export { mergeRanges } from './ranges.mjs';
 
 const nativeLittleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 const clamp = value => Math.max(0, Math.min(1, value));
 const valid = (value, noData) => Number.isFinite(value) && value !== noData;
-
-export function mergeRanges(ranges) {
-    let min = Infinity;
-    let max = -Infinity;
-    for (const range of ranges) {
-        if (range && Number.isFinite(range.min) && Number.isFinite(range.max)) {
-            min = Math.min(min, range.min);
-            max = Math.max(max, range.max);
-        }
-    }
-    return min <= max ? { min, max } : null;
-}
+const pixelBatchSize = 65536;
 
 export function typeRange(bits, format) {
     if (format === 3) return { min: 0, max: 1 };
@@ -99,7 +91,7 @@ function getMetadata(image) {
     };
 }
 
-async function decodeFrame(image, meta, signal) {
+async function decodeFrame(image, meta, signal, checkpoint) {
     const converted = !meta.gray && meta.photometric !== 2;
     const channels = meta.legacy ? meta.legacy() : converted ? await image.readRGB({ interleave: false, signal, pool: meta.pool })
         : await image.readRasters({ interleave: false, signal, pool: meta.pool });
@@ -109,27 +101,36 @@ async function decodeFrame(image, meta, signal) {
     let min = Infinity;
     let max = -Infinity;
     for (const channel of color) {
-        for (let i = 0; i < channel.length; i++) {
-            let value = channel[i];
-            if (valid(value, meta.noData) && (!alpha || Number.isFinite(alpha[i]) && alpha[i] > 0)) {
-                if (alpha && meta.associatedAlpha) value /= clamp(alpha[i] / alphaMax);
-                if (!Number.isFinite(value)) continue;
-                min = Math.min(min, value);
-                max = Math.max(max, value);
+        for (let start = 0; start < channel.length; start += pixelBatchSize) {
+            await checkpoint(signal);
+            const end = Math.min(channel.length, start + pixelBatchSize);
+            for (let i = start; i < end; i++) {
+                let value = channel[i];
+                if (valid(value, meta.noData) && (!alpha || Number.isFinite(alpha[i]) && alpha[i] > 0)) {
+                    if (alpha && meta.associatedAlpha) value /= clamp(alpha[i] / alphaMax);
+                    if (!Number.isFinite(value)) continue;
+                    min = Math.min(min, value);
+                    max = Math.max(max, value);
+                }
             }
         }
     }
     return { ...meta, channels: color, alpha, converted, range: min <= max ? { min, max } : null };
 }
 
-export async function openTiff(buffer, { signal, onProgress = () => {} } = {}) {
+export async function openTiff(buffer, {
+    signal, onProgress = () => {}, onReady = () => {},
+    checkpoint = createWorkScheduler().checkpoint
+} = {}) {
+    await checkpoint(signal);
     const tiff = await fromArrayBuffer(buffer);
     const count = await tiff.getImageCount();
     const frames = [];
     const cache = new Map();
+    const pendingFrames = new Map();
     let legacyIfds;
     for (let i = 0; i < count; i++) {
-        signal?.throwIfAborted();
+        await checkpoint(signal);
         const image = await tiff.getImage(i);
         // Reduced-resolution overviews and transparency masks are not stack layers.
         if ((image.getFileDirectory().getValue('NewSubfileType') ?? 0) & 5) continue;
@@ -162,31 +163,50 @@ export async function openTiff(buffer, { signal, onProgress = () => {} } = {}) {
             };
         }
         if (!Number.isSafeInteger(meta.width * meta.height) || meta.width <= 0 || meta.height <= 0) throw new Error('Invalid TIFF dimensions.');
-        const frame = await decodeFrame(image, meta, signal);
-        frames.push({ image, meta, range: frame.range });
-        if (frames.length === 1) cache.set(0, Promise.resolve(frame));
-        onProgress(i + 1, count);
-        await new Promise(resolve => setTimeout(resolve, 0));
+        frames.push({ image, meta, range: null });
     }
     if (!frames.length) throw new Error('No image layers found in this TIFF.');
-    return {
+    async function readFrame(index) {
+        await checkpoint(signal);
+        if (cache.has(index)) return cache.get(index);
+        if (!pendingFrames.has(index)) {
+            const descriptor = frames[index];
+            if (!descriptor) throw new RangeError('Invalid TIFF layer index.');
+            const pending = decodeFrame(descriptor.image, descriptor.meta, signal, checkpoint).then(frame => {
+                signal?.throwIfAborted();
+                descriptor.range = frame.range;
+                return frame;
+            }).finally(() => pendingFrames.delete(index));
+            pendingFrames.set(index, pending);
+        }
+        return pendingFrames.get(index);
+    }
+
+    const stack = {
         frames,
-        range: mergeRanges(frames.filter(frame => frame.meta.gray).map(frame => frame.range)),
+        range: null,
+        complete: false,
         async getFrame(index) {
-            signal?.throwIfAborted();
-            if (!cache.has(index)) {
-                const { image, meta } = frames[index];
-                const pending = decodeFrame(image, meta, signal);
-                cache.set(index, pending);
-                pending.catch(() => cache.delete(index));
-            }
-            const pending = cache.get(index);
+            const frame = await readFrame(index);
             cache.delete(index);
-            cache.set(index, pending);
+            cache.set(index, frame);
             while (cache.size > 3) cache.delete(cache.keys().next().value);
-            return pending;
+            return frame;
         }
     };
+    const first = await stack.getFrame(0);
+    stack.range = first.gray ? first.range : null;
+    onReady(stack);
+    onProgress(1, frames.length);
+    await yieldToEventLoop();
+    for (let index = 1; index < frames.length; index++) {
+        await readFrame(index);
+        onProgress(index + 1, frames.length);
+    }
+    signal?.throwIfAborted();
+    stack.range = mergeRanges(frames.filter(frame => frame.meta.gray).map(frame => frame.range));
+    stack.complete = true;
+    return stack;
 }
 
 export function displayRange(frame, stackRange, sharedRange, mode) {
@@ -203,12 +223,11 @@ export function displayRange(frame, stackRange, sharedRange, mode) {
     return selected;
 }
 
-export function renderPixels(frame, range, exposure = 0) {
-    const rgba = new Uint8ClampedArray(frame.width * frame.height * 4);
+function renderPixelRange(frame, range, exposure, rgba, start, end) {
     const gain = 2 ** exposure;
     const span = range.max - range.min;
     const alphaMax = typeRange(frame.bits, frame.format).max;
-    for (let i = 0; i < frame.width * frame.height; i++) {
+    for (let i = start; i < end; i++) {
         const alpha = frame.alpha ? clamp(frame.alpha[i] / alphaMax) : 1;
         if (!Number.isFinite(alpha) || alpha <= 0 || frame.channels.some(channel => !valid(channel[i], frame.noData))) continue;
         for (let channel = 0; channel < 3; channel++) {
@@ -222,6 +241,25 @@ export function renderPixels(frame, range, exposure = 0) {
         }
         rgba[i * 4 + 3] = alpha * 255;
     }
+}
+
+export function renderPixels(frame, range, exposure = 0) {
+    const rgba = new Uint8ClampedArray(frame.width * frame.height * 4);
+    renderPixelRange(frame, range, exposure, rgba, 0, frame.width * frame.height);
+    return rgba;
+}
+
+export async function renderPixelsAsync(frame, range, exposure = 0, {
+    signal, checkpoint = createWorkScheduler().checkpoint
+} = {}) {
+    await checkpoint(signal);
+    const count = frame.width * frame.height;
+    const rgba = new Uint8ClampedArray(count * 4);
+    for (let start = 0; start < count; start += pixelBatchSize) {
+        await checkpoint(signal);
+        renderPixelRange(frame, range, exposure, rgba, start, Math.min(count, start + pixelBatchSize));
+    }
+    signal?.throwIfAborted();
     return rgba;
 }
 

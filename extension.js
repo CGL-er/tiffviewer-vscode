@@ -59,10 +59,12 @@ function activate(context) {
         const listeners = [
             panel.onDidChangeViewState(() => {
                 if (panel.active) lastActive = viewer;
+                if (viewer.ready) void panel.webview.postMessage({ type: 'visibility', visible: panel.visible });
             }),
             panel.webview.onDidReceiveMessage(message => {
                 if (message?.type === 'ready') {
                     viewer.ready = true;
+                    void panel.webview.postMessage({ type: 'visibility', visible: panel.visible });
                     syncFiles();
                 } else if (message?.type === 'removeSource' && message.id !== uri.toString()) {
                     viewer.files.delete(message.id);
@@ -126,7 +128,8 @@ function getWebviewContent(webview, mediaRoot) {
         cspSource: webview.cspSource,
         nonce: randomBytes(18).toString('base64'),
         styleUri: webview.asWebviewUri(vscode.Uri.joinPath(mediaRoot, 'viewer.css')).toString(),
-        scriptUri: webview.asWebviewUri(vscode.Uri.joinPath(mediaRoot, 'viewer.bundle.js')).toString()
+        scriptUri: webview.asWebviewUri(vscode.Uri.joinPath(mediaRoot, 'viewer.bundle.js')).toString(),
+        workerUri: webview.asWebviewUri(vscode.Uri.joinPath(mediaRoot, 'tiff-worker.bundle.js')).toString()
     };
     return fs.readFileSync(path.join(__dirname, 'media', 'webview.html'), 'utf8')
         .replace(/\$\{(\w+)\}/g, (_, key) => values[key] ?? '');

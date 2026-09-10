@@ -1,6 +1,6 @@
 import globals from "globals";
 
-export default [{ ignores: ["media/UTIF.js", "media/viewer.bundle.js", "output/**", ".vscode-test/**"] }, {
+export default [{ ignores: ["media/UTIF.js", "media/*.bundle.js", "output/**", ".vscode-test/**"] }, {
     files: ["**/*.js", "**/*.mjs", "**/*.cjs"],
     languageOptions: {
         globals: {

@@ -1,5 +1,8 @@
 .vscode/
 node_modules/
 .vscode-test/
-test/
 *.vsix
+output/
+.playwright-cli/
+media/viewer.bundle.js
+media/viewer.bundle.js.LEGAL.txt

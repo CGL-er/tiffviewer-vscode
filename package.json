@@ -2,8 +2,8 @@
   "name": "tiffviewer",
   "publisher": "colin",
   "displayName": "TiffViewer",
-  "description": "colin",
-  "version": "0.0.1",
+  "description": "TIFF stack viewer with synchronized comparison and scientific image normalization",
+  "version": "0.0.3",
   "engines": {
     "vscode": "^1.99.0"
   },
@@ -16,34 +16,71 @@
     "commands": [
       {
         "command": "tiffviewer.openTiff",
-        "title": "Open Tiff File"
+        "title": "TIFF: Open Image"
+      },
+      {
+        "command": "tiffviewer.addToComparison",
+        "title": "TIFF: Add to Comparison"
+      },
+      {
+        "command": "tiffviewer.openInNewWindow",
+        "title": "TIFF: Open in New Window"
       }
     ],
     "menus": {
       "explorer/context": [
         {
           "command": "tiffviewer.openTiff",
-          "when": "resourceExtname == .tiff || resourceExtname == .tif",
-          "group": "navigation"
+          "when": "resourceFilename =~ /\\.tiff?$/i",
+          "group": "navigation@10"
+        },
+        {
+          "command": "tiffviewer.addToComparison",
+          "when": "resourceFilename =~ /\\.tiff?$/i && tiffviewer.hasViewer",
+          "group": "navigation@11"
+        },
+        {
+          "command": "tiffviewer.openInNewWindow",
+          "when": "resourceFilename =~ /\\.tiff?$/i",
+          "group": "navigation@12"
         }
       ]
-    }
+    },
+    "customEditors": [
+      {
+        "viewType": "tiffviewer.viewer",
+        "displayName": "TIFF Viewer",
+        "selector": [
+          {
+            "filenamePattern": "*.[tT][iI][fF]"
+          },
+          {
+            "filenamePattern": "*.[tT][iI][fF][fF]"
+          }
+        ],
+        "priority": "default"
+      }
+    ]
   },
   "scripts": {
-    "lint": "eslint .",
+    "build": "esbuild media/viewer.js --bundle --format=iife --outfile=media/viewer.bundle.js --minify",
+    "vscode:prepublish": "npm run build",
+    "lint": "eslint . --max-warnings=0",
+    "test:unit": "node --test test/unit/*.test.js",
     "pretest": "npm run lint",
     "test": "vscode-test"
   },
-
   "devDependencies": {
     "@types/mocha": "^10.0.10",
     "@types/node": "20.x",
     "@types/vscode": "^1.99.0",
     "@vscode/test-cli": "^0.0.10",
     "@vscode/test-electron": "^2.5.2",
+    "esbuild": "^0.27.7",
     "eslint": "^9.25.1"
   },
   "dependencies": {
-    "utif": "^3.1.0"
+    "geotiff": "^3.0.5",
+    "lucide": "^0.577.0"
   }
 }

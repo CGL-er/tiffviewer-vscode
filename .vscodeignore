@@ -9,3 +9,8 @@ vsc-extension-quickstart.md
 **/*.map
 **/eslint.config.mjs
 **/.vscode-test.*
+output/**
+.playwright-cli/**
+media/viewer.js
+media/tiff-data.mjs
+media/UTIF.js

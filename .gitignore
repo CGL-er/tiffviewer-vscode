@@ -3,7 +3,6 @@ node_modules/
 .vscode-test/
 *.vsix
 output/
-test/
 .playwright-cli/
 media/viewer.bundle.js
 media/viewer.bundle.js.LEGAL.txt

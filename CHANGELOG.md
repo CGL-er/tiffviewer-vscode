@@ -1,5 +1,10 @@
 # Change Log
 
+## [0.0.6]
+
+- Increase maximum brightness from 32x to 1024x for faint image details.
+- Fix the Marketplace screenshot link to use the public image URL.
+
 ## [0.0.5]
 
 - Respond more promptly to layer and brightness changes in high-resolution images.

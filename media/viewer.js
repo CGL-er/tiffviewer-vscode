@@ -6,10 +6,12 @@ const saved = vscode.getState() || {};
 const samples = new Map();
 const element = id => document.getElementById(id);
 const viewer = element('viewer');
+const exposureMin = Number(element('brightnessSlider').min);
+const exposureMax = Number(element('brightnessSlider').max);
 const icons = { ChevronLeft, ChevronRight, Minus, Plus, RotateCcw, ZoomOut, ZoomIn, Maximize, Scan, X };
 const number = value => Number(value.toPrecision(6)).toString();
 let layer = Math.max(1, Math.round(Number(saved.layer) || 1));
-let exposure = Math.max(-5, Math.min(5, Number(saved.exposure) || 0));
+let exposure = Math.max(exposureMin, Math.min(exposureMax, Number(saved.exposure) || 0));
 let zoom = Math.max(0.02, Math.min(32, Number(saved.zoom) || 1));
 let fit = saved.fit !== false;
 let mode = ['stack', 'shared', 'raw'].includes(saved.mode) ? saved.mode : 'stack';
@@ -71,6 +73,8 @@ function updateControls() {
     element('layerInput').disabled = max <= 1;
     element('brightnessSlider').value = exposure;
     element('brightnessValue').textContent = `${(2 ** exposure).toFixed(2)}x`;
+    element('brightnessMinus').disabled = exposure <= exposureMin;
+    element('brightnessPlus').disabled = exposure >= exposureMax;
     element('normalization').value = mode;
     const loading = Array.from(samples.values()).filter(sample => sample.loading).length;
     const failed = Array.from(samples.values()).filter(sample => sample.failed).length;
@@ -300,7 +304,8 @@ function setLayer(value) {
     scheduleRender();
 }
 function setExposure(value) {
-    exposure = Math.max(-5, Math.min(5, value));
+    if (!Number.isFinite(value)) return;
+    exposure = Math.max(exposureMin, Math.min(exposureMax, value));
     scheduleRender();
 }
 element('layerSlider').addEventListener('input', event => setLayer(Number(event.target.value)));

@@ -1,5 +1,9 @@
 # Change Log
 
+## [0.0.7]
+
+- Fix TIFF stacks that fail to display when LZW compression fills the dictionary.
+
 ## [0.0.6]
 
 - Increase maximum brightness from 32x to 1024x for faint image details.

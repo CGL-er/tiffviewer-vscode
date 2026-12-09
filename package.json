@@ -3,7 +3,7 @@
   "publisher": "ColinChen",
   "displayName": "TiffViewer",
   "description": "TIFF stack viewer with synchronized comparison and scientific image normalization",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "repository": {
     "type": "git",
     "url": "https://github.com/CGL-er/tiffviewer-vscode.git"

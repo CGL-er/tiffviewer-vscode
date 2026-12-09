@@ -1,5 +1,6 @@
 import { fromArrayBuffer, getDecoder } from 'geotiff';
 import UTIF from './UTIF.js';
+import { decodeTiffLzw } from './tiff-lzw.mjs';
 import { createWorkScheduler, yieldToEventLoop } from './work-scheduler.mjs';
 import { mergeRanges } from './ranges.mjs';
 export { mergeRanges } from './ranges.mjs';
@@ -30,23 +31,29 @@ function getMetadata(image) {
     const supported = formats[0] === 1 ? [1, 2, 4, 8, 12, 16, 32]
         : formats[0] === 2 ? [8, 16, 32] : formats[0] === 3 ? [16, 32, 64] : [];
     if (!supported.includes(bits[0])) throw new Error(`Unsupported TIFF sample type: ${bits[0]}-bit, SampleFormat=${formats[0]}.`);
-    const legacyCompression = [2, 3, 4, 6].includes(tag('Compression', 1));
+    const compression = tag('Compression', 1);
+    const legacyCompression = [2, 3, 4, 6].includes(compression);
     if (tag('FillOrder', 1) !== 1 && !legacyCompression) throw new Error('TIFF FillOrder=2 is not supported for this compression. Convert to FillOrder=1 first.');
     if (legacyCompression && (formats[0] !== 1 || ![1, 8].includes(bits[0]))) throw new Error('Legacy TIFF compression requires 1-bit or unsigned 8-bit samples.');
     const predictor = tag('Predictor', 1);
     if (![1, 2, 3].includes(predictor)) throw new Error(`Unsupported TIFF predictor: ${predictor}.`);
     if (predictor === 3 && formats[0] !== 3) throw new Error('Floating-point predictor requires floating-point samples.');
-    // GeoTIFF normalizes packed integers and floating-point prediction into native byte order.
+    const swapPredictorBytes = predictor === 2 && bits[0] > 8 && image.littleEndian !== nativeLittleEndian;
     let pool;
-    if (predictor === 2 && bits[0] > 8 && image.littleEndian !== nativeLittleEndian) {
-        // The library's horizontal predictor uses native typed arrays. Swap the decompressed
-        // values before it runs, and read its output using that same native byte order.
+    if (compression === 5 || swapPredictorBytes) {
         pool = {
             bindParameters(compression, parameters) {
+                const channelsPerBlock = parameters.planarConfiguration === 2 ? 1 : samples;
+                const rowBytes = Math.ceil(image.getTileWidth() * channelsPerBlock * bits[0] / 8);
+                const maxBlockBytes = rowBytes * image.getTileHeight();
                 const pending = getDecoder(compression, parameters).then(decoder => {
                     const decodeBlock = decoder.decodeBlock.bind(decoder);
                     decoder.decodeBlock = async buffer => {
-                        const block = await decodeBlock(buffer);
+                        const block = compression === 5
+                            ? decodeTiffLzw(buffer, maxBlockBytes)
+                            : await decodeBlock(buffer);
+                        if (!swapPredictorBytes) return block;
+                        // GeoTIFF applies horizontal prediction using native-endian typed arrays.
                         const bytes = new Uint8Array(block);
                         const size = bits[0] / 8;
                         for (let offset = 0; offset < bytes.length; offset += size) {
@@ -64,7 +71,7 @@ function getMetadata(image) {
             }
         };
     }
-    if (pool || bits[0] % 8 !== 0 || predictor === 3) image.littleEndian = nativeLittleEndian;
+    if (swapPredictorBytes || bits[0] % 8 !== 0 || predictor === 3) image.littleEndian = nativeLittleEndian;
     const gray = photometric === 0 || photometric === 1;
     const colorChannels = gray ? 1 : photometric === 5 ? 4 : 3;
     const extra = Array.from(tag('ExtraSamples', []));

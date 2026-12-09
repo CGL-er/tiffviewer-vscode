@@ -13,6 +13,7 @@ output/**
 .playwright-cli/**
 media/viewer.js
 media/tiff-data.mjs
+media/tiff-lzw.mjs
 media/UTIF.js
 media/tiff-worker.js
 media/work-scheduler.mjs
